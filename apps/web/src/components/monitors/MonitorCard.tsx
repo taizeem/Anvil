@@ -207,7 +207,7 @@ export function MonitorCard({
             <DriftChart series={series} />
             <p className="mt-1 font-mono text-2xs text-ink-faint">
               judge cost, last 14 days: {formatCost(series.total_cost_usd)}
-              {series.total_cost_usd !== null && series.uncosted_samples > 0
+              {series.uncosted_samples > 0
                 ? ` (${series.uncosted_samples} samples with no recorded cost)`
                 : ""}
             </p>
