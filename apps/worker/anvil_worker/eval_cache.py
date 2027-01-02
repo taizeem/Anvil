@@ -35,9 +35,14 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def generation_key(target: dict, prompt: Any, item_input: Any) -> str:
-    """Key of a target call. `prompt` is what the model is sent, with its placeholders filled."""
+def generation_key(target: dict, prompt: Any, item_input: Any, trial: int = 0) -> str:
+    """Key of a target call. `prompt` is what the model is sent, with its placeholders filled.
+
+    Every trial of an item has its own key, or they would all get the first one's reply.
+    """
     settings = {name: target.get(name) for name in ("max_tokens", "temperature")}
+    if trial:
+        settings["trial"] = trial
     model = resolved_model(target.get("model"))
     return _digest(["generate", model, _digest(prompt), _digest(item_input), _digest(settings)])
 

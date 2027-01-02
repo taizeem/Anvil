@@ -134,6 +134,14 @@ class EvalRunCreate(BaseModel):
     graders: list[GraderConfig] = Field(min_length=1, max_length=20)
     # Reuse earlier replies to the same generation and judge calls in this project.
     use_cache: bool = True
+    # How often each item is generated and graded, for targets that don't always answer the same.
+    trials_per_item: int = Field(default=1, ge=1, le=10)
+
+    @model_validator(mode="after")
+    def _trials_need_new_outputs(self):
+        if self.trials_per_item > 1 and self.target.mode == "rescore":
+            raise ValueError("trials_per_item can't be used in rescore mode, which generates nothing")
+        return self
 
     @model_validator(mode="after")
     def _prompt_version_is_the_only_prompt(self):

@@ -290,13 +290,27 @@ async def create_eval_run(
         target = merge_prompt_version(target, version)
 
     item_count = await runnable_item_count(dataset, session, snapshot)
+    calls = item_count * body.trials_per_item
+    if calls > get_settings().max_eval_items:
+        raise HTTPException(
+            400,
+            detail={
+                "code": "too_many_trials",
+                "message": (
+                    f"{item_count} items with {body.trials_per_item} trials each are {calls} "
+                    f"generations; the limit per run is {get_settings().max_eval_items}."
+                ),
+            },
+        )
 
     await require_free_run_slot(project.id, session)
 
     validate_run_config(target, body.graders)
 
-    # Neither of these is a `TargetConfig` field: schedules would get them too.
+    # None of these is a `TargetConfig` field: schedules would get them too.
     target_config = {**target.model_dump(), "use_cache": body.use_cache}
+    if body.trials_per_item > 1:
+        target_config["trials_per_item"] = body.trials_per_item
     if version is not None:
         target_config["system"] = version.system_template
 

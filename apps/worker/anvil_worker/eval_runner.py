@@ -64,6 +64,14 @@ def _elapsed_ms(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
 
 
+def _trial_count(run: dict) -> int:
+    """How often each item is run. Rescoring grades one recorded output, so there it is 1."""
+    target = run["target_config"] or {}
+    if target.get("mode", "generate") != "generate":
+        return 1
+    return target.get("trials_per_item") or 1
+
+
 def _filled_prompt(target: dict, item: dict) -> Any:
     """What the target model is sent for `item`."""
     prompt: Any = _fill_template(target.get("prompt") or "{{input}}", item["input"])
@@ -107,12 +115,12 @@ async def _generate(target: dict, item: dict, model_factory: Any) -> tuple[Any, 
 
 
 async def _generate_cached(
-    target: dict, item: dict, model_factory: Any, cache: EvalCache | None
+    target: dict, item: dict, model_factory: Any, cache: EvalCache | None, trial: int = 0
 ) -> tuple[Any, int | None, int | None, int | None]:
     """`_generate`, or its cached reply. The last value is how long a cached call took, in ms."""
     if cache is None:
         return *await _generate(target, item, model_factory), None
-    key = generation_key(target, _filled_prompt(target, item), item["input"])
+    key = generation_key(target, _filled_prompt(target, item), item["input"], trial)
     hit = await cache.get(key)
     if hit is not None:
         return hit["output"], hit["tokens_in"], hit["tokens_out"], hit["latency_ms"]
@@ -218,17 +226,27 @@ async def _regrade(
 ) -> dict:
     """Run only the graders `row` has no result for, on the output it already has."""
     generating = (run["target_config"] or {}).get("mode", "generate") == "generate"
+    if _trial_count(run) > 1:
+        graded = [
+            await _grade(item, output, missing, generating, model_factory, cache=cache)
+            for output in row["output"]["trials"]
+        ]
+        scores = _merge_scores([g[0] for g in graded])
+        reasoning = _merge_reasoning([g[1] for g in graded])
+        return _with_new_grades(row, scores, reasoning, sum(g[2] for g in graded))
     if generating:
-        output = row["output"]
-        # `_run_item` wraps anything that is not a dict or list as {"value": ...}.
-        if isinstance(output, dict) and set(output) == {"value"}:
-            output = output["value"]
+        output = _unwrap(row["output"])
     else:
         output = (item.get("metadata") or {}).get("recorded_output", item["expected_output"])
 
     scores, reasoning, judge_cost, _ = await _grade(
         item, output, missing, generating, model_factory, spans=spans, cache=cache
     )
+    return _with_new_grades(row, scores, reasoning, judge_cost)
+
+
+def _with_new_grades(row: dict, scores: dict, reasoning: dict, judge_cost: float) -> dict:
+    """The columns of `row` that change when `scores` are added to it."""
     cost = float(row["cost_usd"]) if row["cost_usd"] is not None else None
     if judge_cost > 0:
         cost = (cost or 0.0) + judge_cost
@@ -245,6 +263,7 @@ async def _run_item(
     model_factory: Any,
     spans: list[dict] | None = None,
     cache: EvalCache | None = None,
+    trial: int = 0,
 ) -> dict:
     """Score one item. Never raises — failures become the row's `error`.
 
@@ -266,7 +285,7 @@ async def _run_item(
     if generating:
         try:
             output, tokens_in, tokens_out, generation_ms = await _generate_cached(
-                target, item, model_factory, cache
+                target, item, model_factory, cache, trial
             )
         except Exception as exc:
             log.warning("target generation failed for item %s: %s", item["id"], exc)
@@ -313,11 +332,81 @@ async def _run_item(
     }
 
 
-def _output_length(row: dict) -> int:
-    output = row.get("output")
+def _merge_scores(trials: list[dict[str, Any]]) -> dict[str, Any]:
+    """One entry per grader from the scores of every trial of an item.
+
+    `score` is the mean, so whatever reads one score per item still works, and `trials`
+    has the single results. An error in any trial makes the whole entry an error: pass@k
+    is not known from fewer trials, and a retry then grades the item again.
+    """
+    merged: dict[str, Any] = {}
+    for name in trials[0]:
+        entries = [scores[name] for scores in trials]
+        failed = next((n for n, e in enumerate(entries) if "error" in e), None)
+        if failed is not None:
+            merged[name] = {
+                "error": f"trial {failed + 1} of {len(trials)}: {entries[failed]['error']}"
+            }
+        else:
+            merged[name] = {
+                "score": sum(float(e["score"]) for e in entries) / len(entries),
+                "detail": {},
+                "trials": [{"score": e["score"], "detail": e["detail"]} for e in entries],
+            }
+        costs = [e["cost_usd"] for e in entries if "cost_usd" in e]
+        if costs:
+            merged[name]["cost_usd"] = round(sum(costs), 8)
+    return merged
+
+
+def _merge_reasoning(trials: list[dict[str, str]]) -> dict[str, str]:
+    parts: dict[str, list[str]] = {}
+    for n, reasoning in enumerate(trials, start=1):
+        for name, text in reasoning.items():
+            parts.setdefault(name, []).append(f"Trial {n}: {text}")
+    return {name: "\n\n".join(texts) for name, texts in parts.items()}
+
+
+def _merge_trials(rows: list[dict]) -> dict:
+    """One result row from the rows that `_run_item` made for every trial of an item.
+
+    The cost is the sum, since all of it was spent. The latency is the mean, so that it
+    still says how long one call takes. If any trial has no output, the item failed.
+    """
+    failed = next((n for n, row in enumerate(rows) if row["error"]), None)
+    costs = [row["cost_usd"] for row in rows if row["cost_usd"] is not None]
+    merged = {
+        **rows[0],
+        "output": {"trials": [None if row["error"] else _unwrap(row["output"]) for row in rows]},
+        "scores": None,
+        "judge_reasoning": None,
+        "latency_ms": round(sum(row["latency_ms"] for row in rows) / len(rows)),
+        "cost_usd": sum(costs) if costs else None,
+        "error": None,
+        "created_at": _now(),
+    }
+    if failed is not None:
+        merged["error"] = f"trial {failed + 1} of {len(rows)}: {rows[failed]['error']}"[:1000]
+    else:
+        merged["scores"] = _merge_scores([row["scores"] or {} for row in rows]) or None
+        merged["judge_reasoning"] = (
+            _merge_reasoning([row["judge_reasoning"] or {} for row in rows]) or None
+        )
+    return merged
+
+
+def _unwrap(output: Any) -> Any:
+    """`_run_item` wraps anything that is not a dict or list as {"value": ...}."""
     if isinstance(output, dict) and set(output) == {"value"}:
-        output = output["value"]
-    return len(_as_text(output))
+        return output["value"]
+    return output
+
+
+def _output_length(row: dict, entry: dict) -> float:
+    if "trials" in entry:
+        lengths = [len(_as_text(output)) for output in row["output"]["trials"]]
+        return sum(lengths) / len(lengths)
+    return len(_as_text(_unwrap(row.get("output"))))
 
 
 def _average_ranks(values: list[float]) -> list[float]:
@@ -352,12 +441,18 @@ def summarize(rows: list[dict], graders: list[dict]) -> dict:
 
     Errored items are excluded from grader means; tautological scores (ADR-0018)
     are included in means and counted in `tautological_items`.
+
+    With several trials per item, `pass_rate` is the share of trials that passed,
+    `pass_at_k` the share of items with at least one passing trial (pass@k), and
+    `pass_hat_k` the share of items where every trial passed (pass^k).
     """
     per_grader: dict[str, Any] = {}
     for spec in graders:
         name = spec.get("name", "")
         threshold = float((spec.get("config") or {}).get("threshold", 0.5))
         values, lengths, errored, tautological = [], [], 0, 0
+        passes: list[list[bool]] = []  # of every trial, per item
+        has_trials = False
         for row in rows:
             entry = (row.get("scores") or {}).get(name)
             if entry is None:
@@ -368,17 +463,23 @@ def summarize(rows: list[dict], graders: list[dict]) -> dict:
             if entry.get("tautological"):
                 tautological += 1
             values.append(float(entry.get("score", 0.0)))
-            lengths.append(_output_length(row))
+            lengths.append(_output_length(row, entry))
+            has_trials = has_trials or "trials" in entry
+            trials = entry.get("trials") or [entry]
+            passes.append([float(t.get("score", 0.0)) >= threshold for t in trials])
         correlation = _spearman([float(n) for n in lengths], values)
         per_grader[name] = {
             "mean": (sum(values) / len(values)) if values else None,
-            "pass_rate": (sum(1 for v in values if v >= threshold) / len(values)) if values else None,
+            "pass_rate": (sum(sum(p) / len(p) for p in passes) / len(passes)) if passes else None,
             "scored_items": len(values),
             "errored_items": errored,
             "tautological_items": tautological,
             "length_score_correlation": correlation,
             "verbosity_bias": correlation is not None and correlation >= 0.5,
         }
+        if has_trials:
+            per_grader[name]["pass_at_k"] = sum(any(p) for p in passes) / len(passes)
+            per_grader[name]["pass_hat_k"] = sum(all(p) for p in passes) / len(passes)
 
     latencies = sorted(r["latency_ms"] for r in rows if r.get("latency_ms") is not None)
     costs = [float(r["cost_usd"]) for r in rows if r.get("cost_usd") is not None]
@@ -477,21 +578,31 @@ class EvalRunner:
 
         settings = get_settings()
         semaphore = asyncio.Semaphore(settings.eval_item_concurrency)
+        # Fewer items at a time when each takes several calls, so that a cancelled run
+        # stops after about as many calls as one with a single trial.
+        trials = _trial_count(run)
+        batch_size = max(1, settings.eval_item_concurrency // trials)
         heartbeat = asyncio.create_task(self._heartbeat(run_id))
 
         try:
-            for chunk_start in range(0, len(pending), settings.eval_item_concurrency):
+            for chunk_start in range(0, len(pending), batch_size):
                 if await self._is_cancelled(run_id):
                     log.info("eval run %s cancelled; stopping", run_id)
                     break
 
-                chunk = pending[chunk_start : chunk_start + settings.eval_item_concurrency]
+                chunk = pending[chunk_start : chunk_start + batch_size]
 
                 spans = await _batch_spans(run, chunk)
 
                 async def guarded(item: dict, item_spans: list[dict] | None) -> dict:
-                    async with semaphore:
-                        return await _run_item(run, item, self.model_factory, item_spans, cache)
+                    async def run_one(trial: int) -> dict:
+                        async with semaphore:
+                            return await _run_item(
+                                run, item, self.model_factory, item_spans, cache, trial
+                            )
+
+                    rows = await asyncio.gather(*(run_one(trial) for trial in range(trials)))
+                    return rows[0] if trials == 1 else _merge_trials(rows)
 
                 rows = await asyncio.gather(*(guarded(i, spans.get(i["id"])) for i in chunk))
                 await self._persist(run_id, rows)
@@ -690,6 +801,8 @@ class EvalRunner:
                 ).mappings()
             ]
             summary = summarize(rows, (run["grader_config"] or {}).get("graders", []))
+            if _trial_count(run) > 1:
+                summary["trials_per_item"] = _trial_count(run)
             if cache is not None:
                 summary |= cache.summary()
             if status == "cancelled":
