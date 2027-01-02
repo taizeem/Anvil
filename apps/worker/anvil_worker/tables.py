@@ -214,6 +214,8 @@ monitor_scores = Table(
     Column("monitor_id", Uuid, nullable=False),
     Column("trace_id", Uuid, nullable=False),
     Column("scores", JSONB),
+    Column("judge_reasoning", JSONB),
+    Column("cost_usd", Numeric(12, 6)),
     Column("created_at", DateTime(timezone=True)),
 )
 

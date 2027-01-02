@@ -96,3 +96,5 @@ class MonitorScore(Base, PkUuidMixin, CreatedAtMixin):
         Uuid, ForeignKey("traces.id", ondelete="CASCADE")
     )
     scores: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    judge_reasoning: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    cost_usd: Mapped[float | None] = mapped_column(Numeric(12, 6), nullable=True)
