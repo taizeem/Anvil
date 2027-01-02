@@ -1089,3 +1089,22 @@ async def test_samples_and_series_report_judge_reasoning_and_cost(tenant):
     samples = (await tenant.client.get(f"{url}/samples")).json()
     assert sorted((s["cost_usd"] for s in samples), key=str) == [0.0025, None]
     assert {"j": "rude"} in [s["judge_reasoning"] for s in samples]
+
+
+async def test_anchor_grading_counts_toward_the_judge_cost(tenant):
+    monitor = await make_monitor(tenant)
+    await insert_score(
+        monitor["id"],
+        await insert_trace(tenant.project_id),
+        {"$anchor": {"item_id": "i", "scores": {"tone": {"score": 1.0}}}},
+    )
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE monitor_scores SET cost_usd = 0.004 WHERE monitor_id = :monitor_id"),
+            {"monitor_id": uuid.UUID(monitor["id"])},
+        )
+
+    series = (await tenant.client.get(f"/v1/monitors/{monitor['id']}/scores")).json()
+
+    assert series["total_cost_usd"] == 0.004
+    assert series["buckets"] == []

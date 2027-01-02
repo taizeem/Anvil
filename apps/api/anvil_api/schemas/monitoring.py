@@ -107,7 +107,7 @@ class ScoreBucket(BaseModel):
 class MonitorScoreSeries(BaseModel):
     buckets: list[ScoreBucket]
     graders: list[str]
-    # Judge spend in the window. None when no sample in it has a known cost.
+    # Judge spend in the window, anchors included. None when no cost in it is known.
     total_cost_usd: float | None = None
     uncosted_samples: int = 0
 
