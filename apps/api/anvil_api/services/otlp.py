@@ -11,9 +11,22 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 
 INPUT_KEYS = ("gen_ai.input.messages", "gen_ai.prompt", "input.value")
 OUTPUT_KEYS = ("gen_ai.output.messages", "gen_ai.completion", "output.value")
-MODEL_KEYS = ("gen_ai.response.model", "gen_ai.request.model")
-TOKENS_IN_KEYS = ("gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens")
-TOKENS_OUT_KEYS = ("gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens")
+MODEL_KEYS = (
+    "gen_ai.response.model",
+    "gen_ai.request.model",
+    "llm.model_name",  # OpenInference
+    "embedding.model_name",
+)
+TOKENS_IN_KEYS = (
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.prompt_tokens",
+    "llm.token_count.prompt",
+)
+TOKENS_OUT_KEYS = (
+    "gen_ai.usage.output_tokens",
+    "gen_ai.usage.completion_tokens",
+    "llm.token_count.completion",
+)
 SPAN_TYPES = {
     "chat": "llm",
     "text_completion": "llm",

@@ -128,3 +128,32 @@ async def test_backpressure(client, tenant, monkeypatch):
     res = await client.post(URL, json=make_export(), headers=tenant.headers)
     assert res.status_code == 429
     assert res.json()["error"]["code"] == "backpressure"
+
+
+async def export_one(client, tenant, attributes: list) -> dict:
+    """Posts one root span with `attributes` and returns it as queued."""
+    export = make_export()
+    spans = export["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    del spans[1]
+    spans[0]["attributes"] = attributes
+    res = await client.post(URL, json=export, headers=tenant.headers)
+    assert res.status_code == 200, res.text
+    [trace] = await queued()
+    [span] = trace["spans"]
+    return span
+
+
+async def test_openinference_model_and_token_counts_are_mapped(client, tenant):
+    span = await export_one(
+        client,
+        tenant,
+        [
+            attr("llm.model_name", stringValue="gpt-4o-mini"),
+            attr("llm.token_count.prompt", intValue="12"),
+            attr("llm.token_count.completion", intValue="7"),
+        ],
+    )
+
+    assert span["type"] == "llm"
+    assert (span["tokens_in"], span["tokens_out"]) == (12, 7)
+    assert span["attributes"]["model"] == "gpt-4o-mini"
