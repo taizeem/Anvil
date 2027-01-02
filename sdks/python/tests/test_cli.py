@@ -2095,3 +2095,218 @@ def test_eval_gate_api_error_exits_usage():
     assert code == cli.EXIT_USAGE
     assert "Eval run not found" in out
     assert "Traceback" not in out
+
+
+# ---- projects list & keys list ----------------------------------------------
+
+
+KEY_ID = "55555555-5555-5555-5555-555555555555"
+SESSION = "test-session-cookie"
+
+
+def project_row(project_id=PROJECT_ID, name="Demo Project", slug="demo-project", retention_days=90):
+    return {
+        "id": project_id,
+        "name": name,
+        "slug": slug,
+        "retention_days": retention_days,
+        "created_at": "2027-01-01T09:00:00+00:00",
+    }
+
+
+def api_key_row(
+    key_id=KEY_ID,
+    name="ci-ingest",
+    prefix="ak_deadbeef",
+    scope="ingest",
+    expires_at="2027-06-01T00:00:00+00:00",
+    revoked_at=None,
+):
+    return {
+        "id": key_id,
+        "name": name,
+        "key_prefix": prefix,
+        "scope": scope,
+        "expires_at": expires_at,
+        "revoked_at": revoked_at,
+        "created_at": "2027-01-01T09:30:00+00:00",
+    }
+
+
+@respx.mock
+def test_projects_list_table_output_cp1252_safe(monkeypatch):
+    monkeypatch.setenv("ANVIL_SESSION", SESSION)
+    route = respx.get(f"{BASE}/v1/projects").mock(
+        return_value=httpx.Response(
+            200,
+            json=[project_row(), project_row("66666666-6666-6666-6666-666666666666", "Logs", "logs", None)],
+        )
+    )
+    out = cp1252_stream()
+    code = cli.main(["projects", "list", "--base-url", BASE], out=out)
+    out.flush()
+    written = out.buffer.getvalue().decode("cp1252")
+    assert code == cli.EXIT_OK
+    assert route.calls[0].request.headers["cookie"] == f"anvil_session={SESSION}"
+    assert PROJECT_ID in written
+    assert "Demo Project" in written
+    assert "demo-project" in written
+    assert "90" in written
+    assert "2027-01-01 09:00:00" in written
+
+
+@respx.mock
+def test_projects_list_json_output_and_session_flag(monkeypatch):
+    monkeypatch.delenv("ANVIL_SESSION", raising=False)
+    payload = [project_row()]
+    route = respx.get(f"{BASE}/v1/projects").mock(return_value=httpx.Response(200, json=payload))
+    code, out = invoke(["projects", "list", "--json", "--session", SESSION, "--base-url", BASE])
+    assert code == cli.EXIT_OK
+    assert json.loads(out) == payload
+    assert route.calls[0].request.headers["cookie"] == f"anvil_session={SESSION}"
+
+
+@respx.mock
+def test_projects_list_empty(monkeypatch):
+    monkeypatch.setenv("ANVIL_SESSION", SESSION)
+    respx.get(f"{BASE}/v1/projects").mock(return_value=httpx.Response(200, json=[]))
+    code, out = invoke(["projects", "list", "--base-url", BASE])
+    assert code == cli.EXIT_OK
+    assert "no projects found" in out
+
+
+def test_projects_list_missing_session_exits_usage(monkeypatch):
+    monkeypatch.delenv("ANVIL_SESSION", raising=False)
+    code, out = invoke(["projects", "list", "--base-url", BASE])
+    assert code == cli.EXIT_USAGE
+    assert "ANVIL_SESSION" in out
+
+
+@respx.mock
+def test_projects_list_api_and_network_errors(monkeypatch):
+    monkeypatch.setenv("ANVIL_SESSION", SESSION)
+    respx.get(f"{BASE}/v1/projects").mock(
+        return_value=httpx.Response(401, json={"error": {"message": "Login required"}})
+    )
+    code, out = invoke(["projects", "list", "--base-url", BASE])
+    assert code == cli.EXIT_USAGE
+    assert "Login required" in out
+    assert "Traceback" not in out
+
+    respx.get(f"{BASE}/v1/projects").mock(side_effect=httpx.ConnectError("connection refused"))
+    code, out = invoke(["projects", "list", "--base-url", BASE])
+    assert code == cli.EXIT_USAGE
+    assert "ConnectError" in out
+    assert "Traceback" not in out
+
+
+@respx.mock
+def test_keys_list_table_output_never_prints_secrets(monkeypatch):
+    monkeypatch.setenv("ANVIL_SESSION", SESSION)
+    leaky_row = {
+        **api_key_row(),
+        "key_hash": "sha256_secret_hash_should_never_appear",
+        "key": "ak_deadbeef_full_secret_should_never_appear",
+    }
+    route = respx.get(f"{BASE}/v1/projects/{PROJECT_ID}/api-keys").mock(
+        return_value=httpx.Response(200, json=[leaky_row])
+    )
+    out = cp1252_stream()
+    code = cli.main(["keys", "list", "--project", PROJECT_ID, "--base-url", BASE], out=out)
+    out.flush()
+    written = out.buffer.getvalue().decode("cp1252")
+    assert code == cli.EXIT_OK
+    assert route.calls[0].request.headers["cookie"] == f"anvil_session={SESSION}"
+    assert KEY_ID in written
+    assert "ci-ingest" in written
+    assert "ak_deadbeef" in written
+    assert "ingest" in written
+    assert "2027-06-01 00:00:00" in written
+    assert "sha256_secret_hash_should_never_appear" not in written
+    assert "ak_deadbeef_full_secret_should_never_appear" not in written
+
+
+@respx.mock
+def test_keys_list_json_output_strips_secret_fields(monkeypatch):
+    monkeypatch.setenv("ANVIL_SESSION", SESSION)
+    expected = api_key_row()
+    leaky_row = {
+        **expected,
+        "key_hash": "sha256_secret_hash_should_never_appear",
+        "key": "ak_deadbeef_full_secret_should_never_appear",
+    }
+    respx.get(f"{BASE}/v1/projects/{PROJECT_ID}/api-keys").mock(
+        return_value=httpx.Response(200, json=[leaky_row])
+    )
+    code, out = invoke(["keys", "list", "--project", PROJECT_ID, "--json", "--base-url", BASE])
+    assert code == cli.EXIT_OK
+    assert json.loads(out) == [expected]
+    assert "key_hash" not in out
+    assert "sha256_secret_hash_should_never_appear" not in out
+    assert "ak_deadbeef_full_secret_should_never_appear" not in out
+
+
+@respx.mock
+def test_keys_list_empty(monkeypatch):
+    monkeypatch.setenv("ANVIL_SESSION", SESSION)
+    respx.get(f"{BASE}/v1/projects/{PROJECT_ID}/api-keys").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    code, out = invoke(["keys", "list", "--project", PROJECT_ID, "--base-url", BASE])
+    assert code == cli.EXIT_OK
+    assert "no api keys found" in out
+
+
+def test_keys_list_missing_session_exits_usage(monkeypatch):
+    monkeypatch.delenv("ANVIL_SESSION", raising=False)
+    code, out = invoke(["keys", "list", "--project", PROJECT_ID, "--base-url", BASE])
+    assert code == cli.EXIT_USAGE
+    assert "ANVIL_SESSION" in out
+
+
+@respx.mock
+def test_keys_list_api_and_network_errors(monkeypatch):
+    monkeypatch.setenv("ANVIL_SESSION", SESSION)
+    respx.get(f"{BASE}/v1/projects/{PROJECT_ID}/api-keys").mock(
+        return_value=httpx.Response(404, json={"error": {"message": "Not found"}})
+    )
+    code, out = invoke(["keys", "list", "--project", PROJECT_ID, "--base-url", BASE])
+    assert code == cli.EXIT_USAGE
+    assert "404" in out
+    assert "Traceback" not in out
+
+    respx.get(f"{BASE}/v1/projects/{PROJECT_ID}/api-keys").mock(
+        side_effect=httpx.ConnectError("connection refused")
+    )
+    code, out = invoke(["keys", "list", "--project", PROJECT_ID, "--base-url", BASE])
+    assert code == cli.EXIT_USAGE
+    assert "ConnectError" in out
+    assert "Traceback" not in out
+
+
+@respx.mock
+def test_projects_and_keys_list_sanitize_control_chars(monkeypatch):
+    monkeypatch.setenv("ANVIL_SESSION", SESSION)
+    respx.get(f"{BASE}/v1/projects").mock(
+        return_value=httpx.Response(
+            200,
+            json=[project_row(name="evil\x1b[31m\nproject", slug="evil\x07slug")],
+        )
+    )
+    code, out = invoke(["projects", "list", "--base-url", BASE])
+    assert code == cli.EXIT_OK
+    assert "\x1b" not in out
+    assert "\x07" not in out
+    assert "evil?[31m project" in out
+    assert "evil?slug" in out
+
+    respx.get(f"{BASE}/v1/projects/{PROJECT_ID}/api-keys").mock(
+        return_value=httpx.Response(
+            200,
+            json=[api_key_row(name="key\x1b[2J\nspoof")],
+        )
+    )
+    code, out = invoke(["keys", "list", "--project", PROJECT_ID, "--base-url", BASE])
+    assert code == cli.EXIT_OK
+    assert "\x1b" not in out
+    assert "key?[2J spoof" in out

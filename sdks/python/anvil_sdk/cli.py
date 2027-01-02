@@ -6,7 +6,8 @@ Exit codes:
     2  run did not finish (failed, cancelled, or timed out)
     3  invocation/config/credential/API error (`EXIT_USAGE`)
 
-Eval uses `ANVIL_API_KEY` (ADR-0021). `traces tail` requires an Anvil session.
+Eval uses `ANVIL_API_KEY` (ADR-0021). `traces tail`, `projects list`, and
+`keys list` require an Anvil session (`ANVIL_SESSION` or `--session`).
 `traces get` uses `ANVIL_API_KEY` (ADR-0026); it exits 0 on success, 3 on any error.
 """
 
@@ -258,6 +259,12 @@ class Api:
     def compare(self, a: str, b: str) -> dict:
         return self._check(self._client.get("/v1/eval-runs/compare", params={"a": a, "b": b}))
 
+    def list_projects(self) -> list[dict]:
+        return self._check(self._client.get("/v1/projects"))
+
+    def list_api_keys(self, project_id: str) -> list[dict]:
+        return self._check(self._client.get(f"/v1/projects/{project_id}/api-keys"))
+
     def list_datasets(self, project_id: str) -> list[dict]:
         return self._check(self._client.get(f"/v1/projects/{project_id}/datasets"))
 
@@ -333,6 +340,19 @@ def _resolve_api_config(args: argparse.Namespace) -> tuple[str, str]:
         raise CliError("no API key: set ANVIL_API_KEY or pass --api-key")
     base_url = args.base_url or os.getenv("ANVIL_BASE_URL") or DEFAULT_BASE_URL
     return base_url, api_key
+
+
+def _resolve_session_config(args: argparse.Namespace) -> tuple[str, str]:
+    session = getattr(args, "session", None) or os.getenv("ANVIL_SESSION")
+    if not session:
+        raise CliError("set ANVIL_SESSION (the dashboard session cookie) or pass --session")
+    base_url = args.base_url or os.getenv("ANVIL_BASE_URL") or DEFAULT_BASE_URL
+    return base_url, session
+
+
+def _sanitize_api_key(entry: dict[str, Any]) -> dict[str, Any]:
+    """Never emit full secret keys or hashes from CLI output."""
+    return {k: v for k, v in entry.items() if k not in ("key_hash", "key")}
 
 
 def _health_status(value: Any) -> str:
@@ -1121,6 +1141,70 @@ def cmd_traces_get(args: argparse.Namespace, out) -> int:
     return EXIT_OK
 
 
+def cmd_projects_list(args: argparse.Namespace, out) -> int:
+    base_url, session = _resolve_session_config(args)
+    api = Api(base_url, None, session=session)
+    try:
+        projects = api.list_projects()
+    finally:
+        api.close()
+
+    if args.json:
+        _emit_json(projects, out)
+        return EXIT_OK
+
+    if not projects:
+        print("no projects found", file=out)
+        return EXIT_OK
+
+    rows = [
+        [
+            str(p.get("id", "-")),
+            _one_line(p.get("name", "-")),
+            _one_line(p.get("slug", "-")),
+            str(p["retention_days"]) if p.get("retention_days") is not None else "-",
+            _fmt_ts(p.get("created_at")),
+        ]
+        for p in projects
+    ]
+    _print_table(["id", "name", "slug", "retention_days", "created"], rows, out)
+    return EXIT_OK
+
+
+def cmd_keys_list(args: argparse.Namespace, out) -> int:
+    base_url, session = _resolve_session_config(args)
+    api = Api(base_url, None, session=session)
+    try:
+        raw_keys = api.list_api_keys(args.project)
+    finally:
+        api.close()
+
+    keys = [_sanitize_api_key(k) for k in raw_keys]
+
+    if args.json:
+        _emit_json(keys, out)
+        return EXIT_OK
+
+    if not keys:
+        print("no api keys found", file=out)
+        return EXIT_OK
+
+    rows = [
+        [
+            str(k.get("id", "-")),
+            _one_line(k.get("name", "-")),
+            str(k.get("key_prefix", "-")),
+            str(k.get("scope", "-")),
+            _fmt_ts(k.get("expires_at")),
+            _fmt_ts(k.get("revoked_at")),
+            _fmt_ts(k.get("created_at")),
+        ]
+        for k in keys
+    ]
+    _print_table(["id", "name", "prefix", "scope", "expires", "revoked", "created"], rows, out)
+    return EXIT_OK
+
+
 def cmd_datasets_list(args: argparse.Namespace, out) -> int:
     base_url, api_key = _resolve_api_config(args)
     api = Api(base_url, api_key)
@@ -1222,6 +1306,13 @@ def cmd_test_upload_traces(args: argparse.Namespace, out) -> int:
 
 def _add_connection_args(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument("--api-key", help="defaults to $ANVIL_API_KEY")
+    subparser.add_argument("--base-url", help="defaults to $ANVIL_BASE_URL, else localhost:8000")
+
+
+def _add_session_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--session", help="dashboard session cookie (defaults to $ANVIL_SESSION)"
+    )
     subparser.add_argument("--base-url", help="defaults to $ANVIL_BASE_URL, else localhost:8000")
 
 
@@ -1413,6 +1504,23 @@ def build_parser() -> argparse.ArgumentParser:
     get.add_argument("--json", action="store_true", help="output raw JSON")
     _add_connection_args(get)
     get.set_defaults(func=cmd_traces_get)
+
+    projects = sub.add_parser("projects", help="project commands").add_subparsers(
+        dest="command", required=True
+    )
+    projects_list = projects.add_parser("list", help="list projects in your organization")
+    projects_list.add_argument("--json", action="store_true", help="output raw JSON")
+    _add_session_args(projects_list)
+    projects_list.set_defaults(func=cmd_projects_list)
+
+    keys = sub.add_parser("keys", help="API key commands").add_subparsers(
+        dest="command", required=True
+    )
+    keys_list = keys.add_parser("list", help="list API keys for a project")
+    keys_list.add_argument("--project", required=True, help="project id")
+    keys_list.add_argument("--json", action="store_true", help="output raw JSON")
+    _add_session_args(keys_list)
+    keys_list.set_defaults(func=cmd_keys_list)
 
     datasets = sub.add_parser("datasets", help="dataset commands").add_subparsers(
         dest="command", required=True
