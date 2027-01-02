@@ -25,6 +25,7 @@ dependencies = [
     # import failed — so it worked in dev (where the worker's deps share the env)
     # and did nothing at all in the API image, which is the only place it matters.
     "croniter>=2.0",
+    "opentelemetry-proto>=1.25",  # protobuf messages for POST /v1/ingest/otlp
 ]
 
 [project.optional-dependencies]

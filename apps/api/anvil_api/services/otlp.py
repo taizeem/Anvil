@@ -1,9 +1,13 @@
-"""Maps OTLP/HTTP JSON (`resourceSpans`) onto Anvil's trace wire format."""
+"""Maps OTLP/HTTP traces (`resourceSpans`, JSON or protobuf) onto Anvil's trace wire format."""
 
+import base64
 import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+
+from google.protobuf.json_format import MessageToDict
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 INPUT_KEYS = ("gen_ai.input.messages", "gen_ai.prompt", "input.value")
 OUTPUT_KEYS = ("gen_ai.output.messages", "gen_ai.completion", "output.value")
@@ -22,6 +26,23 @@ SPAN_TYPES = {
 
 class OtlpError(ValueError):
     """The payload is not a usable OTLP trace export."""
+
+
+def protobuf_to_payload(body: bytes) -> dict:
+    """Decodes an `ExportTraceServiceRequest` into the dict that its JSON encoding has.
+
+    Raises `DecodeError` if the body isn't valid protobuf.
+    """
+    payload = MessageToDict(ExportTraceServiceRequest.FromString(body))
+    payload.setdefault("resourceSpans", [])  # protobuf leaves out empty lists
+    for resource_spans in payload["resourceSpans"]:
+        for scope in resource_spans.get("scopeSpans", []):
+            for span in scope.get("spans", []):
+                # OTLP/JSON writes ids in hex, protobuf's own JSON mapping in base64.
+                for key in ("traceId", "spanId", "parentSpanId"):
+                    if key in span:
+                        span[key] = base64.b64decode(span[key]).hex()
+    return payload
 
 
 def _value(value: dict) -> Any:
@@ -145,4 +166,4 @@ def otlp_to_traces(payload: Any) -> list[dict]:
     except OtlpError:
         raise
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError) as exc:
-        raise OtlpError("Body is not a valid OTLP/HTTP JSON trace export") from exc
+        raise OtlpError("Body is not a valid OTLP/HTTP trace export") from exc

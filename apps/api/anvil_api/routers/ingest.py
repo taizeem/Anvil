@@ -4,7 +4,8 @@ import json
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from google.protobuf.message import DecodeError
 from redis.exceptions import RedisError
 
 from ..auth import ApiKeyContext, current_api_key_context, current_ingest_key_context
@@ -17,12 +18,14 @@ from ..services.ingest import (
     stream_depth,
     validate_batch,
 )
-from ..services.otlp import OtlpError, otlp_to_traces
+from ..services.otlp import OtlpError, otlp_to_traces, protobuf_to_payload
 from ..services.rate_limit import enforce_rate_limit
 from ..streams import STATS_KEY
 
 router = APIRouter(prefix="/v1/ingest", tags=["ingest"])
 log = logging.getLogger(__name__)
+
+PROTOBUF = "application/x-protobuf"
 
 
 def _reject(status: int, code: str, message: str, **extra) -> HTTPException:
@@ -30,8 +33,8 @@ def _reject(status: int, code: str, message: str, **extra) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message, **extra})
 
 
-async def _read_json(request: Request, key_id: str) -> Any:
-    """Request rate limit, body-size cap, then JSON parsing."""
+async def _read_body(request: Request, key_id: str) -> bytes:
+    """Request rate limit, then body-size cap."""
     settings = get_settings()
     redis = get_redis()
     # Per-key noisy-neighbor guard, separate from global backpressure.
@@ -52,13 +55,25 @@ async def _read_json(request: Request, key_id: str) -> Any:
             "payload_too_large",
             f"Body exceeds {settings.ingest_max_body_bytes} bytes; send smaller batches",
         )
+    return body
 
+
+def _parse_json(body: bytes) -> Any:
     try:
-        payload = json.loads(body)
+        return json.loads(body)
     except json.JSONDecodeError as exc:
         raise _reject(400, "invalid_json", f"Body is not valid JSON: {exc.msg}") from exc
+    except UnicodeDecodeError as exc:  # such as a protobuf body sent to a JSON endpoint
+        raise _reject(400, "invalid_json", "Body is not valid JSON: not UTF-8 text") from exc
 
-    return payload
+
+def _parse_protobuf(body: bytes) -> dict:
+    try:
+        return protobuf_to_payload(body)
+    except DecodeError as exc:
+        raise _reject(
+            400, "invalid_protobuf", "Body is not a valid protobuf ExportTraceServiceRequest"
+        ) from exc
 
 
 async def _validate(payload: Any, key_id: str) -> None:
@@ -132,7 +147,7 @@ async def ingest_traces(
     request: Request, context: ApiKeyContext = Depends(current_ingest_key_context)
 ):
     key_id = str(context.api_key.id)
-    payload = await _read_json(request, key_id)
+    payload = _parse_json(await _read_body(request, key_id))
     await _validate(payload, key_id)
     return {"accepted": await _publish(payload["traces"], context)}
 
@@ -141,9 +156,12 @@ async def ingest_traces(
 async def ingest_otlp(
     request: Request, context: ApiKeyContext = Depends(current_ingest_key_context)
 ):
-    """OTLP/HTTP with JSON encoding. Protobuf is not supported."""
+    """OTLP/HTTP traces, as `application/x-protobuf` or JSON."""
     key_id = str(context.api_key.id)
-    payload = await _read_json(request, key_id)
+    media_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    is_protobuf = media_type == PROTOBUF
+    body = await _read_body(request, key_id)
+    payload = _parse_protobuf(body) if is_protobuf else _parse_json(body)
     try:
         traces = otlp_to_traces(payload)
     except OtlpError as exc:
@@ -153,6 +171,10 @@ async def ingest_otlp(
     if traces:  # an empty export is valid OTLP
         await _validate({"traces": traces}, key_id)
         await _publish(traces, context)
+    if is_protobuf:
+        # The reply uses the request's encoding. An empty ExportTraceServiceResponse,
+        # which means full success, has no bytes.
+        return Response(media_type=PROTOBUF)
     return {"partialSuccess": {}}
 
 
