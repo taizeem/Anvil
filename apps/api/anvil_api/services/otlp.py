@@ -114,6 +114,35 @@ def _decode(value: Any) -> Any:
     return value
 
 
+def _chunk(document: dict) -> dict:
+    """An OpenInference document in the shape the retrieval span view reads."""
+    metadata = _decode(document.get("document.metadata"))
+    metadata = dict(metadata) if isinstance(metadata, dict) else {}
+    for field in ("id", "score"):
+        if (value := document.get(f"document.{field}")) is not None:
+            metadata[field] = value
+    return {"text": str(document.get("document.content") or ""), "metadata": metadata}
+
+
+def _pop_documents(attributes: dict) -> list[dict]:
+    """Takes `retrieval.documents` out of the attributes, as chunks.
+
+    OTLP instrumentations flatten the list into one attribute per field, such as
+    `retrieval.documents.0.document.content`. A JSON or array value works too.
+    """
+    whole = _decode(attributes.get("retrieval.documents"))
+    if isinstance(whole, list) and all(isinstance(item, dict) for item in whole):
+        del attributes["retrieval.documents"]
+        return [_chunk(item) for item in whole]
+
+    documents: dict[int, dict] = {}
+    for key in list(attributes):
+        parts = key.split(".", 3)
+        if len(parts) == 4 and parts[:2] == ["retrieval", "documents"] and parts[2].isdecimal():
+            documents.setdefault(int(parts[2]), {})[parts[3]] = attributes.pop(key)
+    return [_chunk(documents[index]) for index in sorted(documents)]
+
+
 def _hex_id(value: Any, length: int) -> str:
     if not isinstance(value, str) or len(value) != length or int(value, 16) == 0:
         raise OtlpError(f"Expected a non-zero {length}-character hex id")
@@ -145,6 +174,8 @@ def _span(raw: dict, resource: dict) -> tuple[str, dict, str | None]:
     status = raw.get("status") or {}
     failed = status.get("code") in (2, "STATUS_CODE_ERROR")
 
+    documents = _pop_documents(attributes)
+
     span = {
         "id": span_uuid(raw.get("spanId")),
         "parent_span_id": span_uuid(raw["parentSpanId"]) if raw.get("parentSpanId") else None,
@@ -153,7 +184,8 @@ def _span(raw: dict, resource: dict) -> tuple[str, dict, str | None]:
         "status": "error" if failed else "ok",
         "error": str(status.get("message") or "error") if failed else None,
         "input": _decode(_pop_first(attributes, INPUT_KEYS)),
-        "output": _decode(_pop_first(attributes, OUTPUT_KEYS)),
+        # Documents win; a plain output value then stays in the attributes.
+        "output": documents or _decode(_pop_first(attributes, OUTPUT_KEYS)),
         "tokens_in": _pop_first(attributes, TOKENS_IN_KEYS),
         "tokens_out": _pop_first(attributes, TOKENS_OUT_KEYS),
         "started_at": started_at,

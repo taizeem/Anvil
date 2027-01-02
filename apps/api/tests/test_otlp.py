@@ -188,3 +188,33 @@ async def test_openllmetry_entity_input_and_output_are_mapped(client, tenant):
 
     assert span["input"] == {"question": "q"}
     assert span["output"] == "answer"
+
+
+async def test_flattened_retrieval_documents_become_chunks(client, tenant):
+    span = await export_one(
+        client,
+        tenant,
+        [
+            attr("openinference.span.kind", stringValue="RETRIEVER"),
+            attr("retrieval.documents.10.document.content", stringValue="second"),
+            attr("retrieval.documents.2.document.content", stringValue="first"),
+            attr("retrieval.documents.2.document.id", stringValue="doc-1"),
+            attr("retrieval.documents.2.document.score", doubleValue=0.9),
+            attr("retrieval.documents.2.document.metadata", stringValue='{"page": 3}'),
+            attr("output.value", stringValue="raw"),
+        ],
+    )
+
+    assert span["output"] == [
+        {"text": "first", "metadata": {"page": 3, "id": "doc-1", "score": 0.9}},
+        {"text": "second", "metadata": {}},
+    ]
+    assert span["attributes"]["output.value"] == "raw"
+    assert not [key for key in span["attributes"] if key.startswith("retrieval.")]
+
+
+async def test_retrieval_documents_sent_as_json_become_chunks(client, tenant):
+    documents = '[{"document.content": "text", "document.id": "a"}]'
+    span = await export_one(client, tenant, [attr("retrieval.documents", stringValue=documents)])
+
+    assert span["output"] == [{"text": "text", "metadata": {"id": "a"}}]
