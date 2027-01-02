@@ -1057,3 +1057,54 @@ async def test_anchor_scores_take_no_room_in_a_calibration(tenant, monkeypatch):
 
     res = await calibrate(tenant, monitor["id"])
     assert res.json() == {"recommended_threshold": 0.9, "sample_count": 20, "target_fpr": 0.05}
+
+
+# ---- judge reasoning and cost -----------------------------------------------
+
+
+async def test_samples_and_series_report_judge_reasoning_and_cost(tenant):
+    monitor = await make_monitor(tenant)
+    url = f"/v1/monitors/{monitor['id']}"
+    await insert_score(monitor["id"], await insert_trace(tenant.project_id), {"j": {"score": 1.0}})
+
+    series = (await tenant.client.get(f"{url}/scores")).json()
+    assert series["total_cost_usd"] is None
+    assert series["uncosted_samples"] == 1
+
+    await insert_score(monitor["id"], await insert_trace(tenant.project_id), {"j": {"score": 0.0}})
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE monitor_scores SET cost_usd = 0.0025, "
+                """judge_reasoning = '{"j": "rude"}' """
+                "WHERE scores->'j'->>'score' = '0.0' AND monitor_id = :monitor_id"
+            ),
+            {"monitor_id": uuid.UUID(monitor["id"])},
+        )
+
+    series = (await tenant.client.get(f"{url}/scores")).json()
+    assert series["total_cost_usd"] == 0.0025
+    assert series["uncosted_samples"] == 1
+
+    samples = (await tenant.client.get(f"{url}/samples")).json()
+    assert sorted((s["cost_usd"] for s in samples), key=str) == [0.0025, None]
+    assert {"j": "rude"} in [s["judge_reasoning"] for s in samples]
+
+
+async def test_anchor_grading_counts_toward_the_judge_cost(tenant):
+    monitor = await make_monitor(tenant)
+    await insert_score(
+        monitor["id"],
+        await insert_trace(tenant.project_id),
+        {"$anchor": {"item_id": "i", "scores": {"tone": {"score": 1.0}}}},
+    )
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE monitor_scores SET cost_usd = 0.004 WHERE monitor_id = :monitor_id"),
+            {"monitor_id": uuid.UUID(monitor["id"])},
+        )
+
+    series = (await tenant.client.get(f"/v1/monitors/{monitor['id']}/scores")).json()
+
+    assert series["total_cost_usd"] == 0.004
+    assert series["buckets"] == []

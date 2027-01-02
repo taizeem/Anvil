@@ -12,7 +12,7 @@ import {
   YAxis,
 } from "recharts";
 import { deleteMonitor, monitorSamples, monitorScores, updateMonitor } from "@/lib/api";
-import { formatDateTime } from "@/lib/format";
+import { formatCost, formatDateTime } from "@/lib/format";
 import { DRIFT_MODE_LABELS } from "@/lib/monitorDrift";
 import type { Dataset, Monitor, MonitorSample, MonitorScoreSeries } from "@/lib/types";
 import { Spinner } from "@/components/ui";
@@ -203,7 +203,15 @@ export function MonitorCard({
 
       <div className="mt-3">
         {series ? (
-          <DriftChart series={series} />
+          <>
+            <DriftChart series={series} />
+            <p className="mt-1 font-mono text-2xs text-ink-faint">
+              judge cost, last 14 days: {formatCost(series.total_cost_usd)}
+              {series.uncosted_samples > 0
+                ? ` (${series.uncosted_samples} samples with no recorded cost)`
+                : ""}
+            </p>
+          </>
         ) : (
           <div className="flex h-40 items-center justify-center">
             <Spinner />
@@ -218,7 +226,7 @@ export function MonitorCard({
           </h3>
           <ul className="space-y-1">
             {worst.map(({ sample, score }) => (
-              <li key={sample.id} className="flex items-center gap-3">
+              <li key={sample.id} className="flex flex-wrap items-center gap-3">
                 <span
                   className={`font-mono text-2xs tabular-nums ${
                     (score as number) < 0.5 ? "text-status-error" : "text-ink-muted"
@@ -235,6 +243,14 @@ export function MonitorCard({
                 <span className="font-mono text-2xs text-ink-faint">
                   {formatDateTime(sample.created_at)}
                 </span>
+                <span className="font-mono text-2xs text-ink-faint">
+                  {formatCost(sample.cost_usd)}
+                </span>
+                {Object.entries(sample.judge_reasoning ?? {}).map(([grader, reason]) => (
+                  <p key={grader} className="w-full break-words text-2xs text-ink-muted">
+                    <span className="font-mono">{grader}:</span> {reason}
+                  </p>
+                ))}
               </li>
             ))}
           </ul>

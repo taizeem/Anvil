@@ -306,20 +306,33 @@ async def monitor_score_series(
         anchor = until_utc or datetime.now(UTC)
         since_utc = anchor - timedelta(days=days)
 
-    filters = [
+    window = [
         MonitorScore.monitor_id == monitor.id,
         MonitorScore.created_at >= since_utc,
-        ~IS_ANCHOR,
     ]
     if until_utc is not None:
-        filters.append(MonitorScore.created_at <= until_utc)
+        window.append(MonitorScore.created_at <= until_utc)
+    # Anchor rows stay out of the scores, but grading them costs money too.
+    filters = [*window, ~IS_ANCHOR]
 
     rows = await session.execute(
         select(MonitorScore.created_at, MonitorScore.scores)
         .where(*filters)
         .order_by(MonitorScore.created_at)
     )
-    return _build_score_series(rows, bucket)
+    series = _build_score_series(rows, bucket)
+    total, samples, costed = (
+        await session.execute(
+            select(
+                func.sum(MonitorScore.cost_usd),
+                func.count(),
+                func.count(MonitorScore.cost_usd),
+            ).where(*window)
+        )
+    ).one()
+    series.total_cost_usd = None if total is None else float(total)
+    series.uncosted_samples = samples - costed
+    return series
 
 
 @router.post("/monitors/{monitor_id}/calibrate-threshold", response_model=ThresholdCalibrationOut)

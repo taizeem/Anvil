@@ -446,6 +446,8 @@ export interface MonitorSample {
   monitor_id: string;
   trace_id: string;
   scores: Record<string, { score?: number; detail?: Record<string, unknown>; error?: string }> | null;
+  judge_reasoning: Record<string, string> | null;
+  cost_usd: number | null;
   created_at: string;
 }
 
@@ -458,6 +460,8 @@ interface ScoreBucket {
 export interface MonitorScoreSeries {
   buckets: ScoreBucket[];
   graders: string[];
+  total_cost_usd: number | null;
+  uncosted_samples: number;
 }
 
 export type AlertMetric = "error_rate" | "cost" | "latency_p95" | "eval_score";

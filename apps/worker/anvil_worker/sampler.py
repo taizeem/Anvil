@@ -19,6 +19,7 @@ from sqlalchemy import and_, func, select, update
 
 from .db import transaction
 from .graders import GradeContext, run_grader
+from .judge_usage import collect_judge_usage, has_unknown_usage, judge_cost
 from .metrics import MONITOR_SAMPLES
 from .tables import (
     ANCHOR_KEY,
@@ -148,21 +149,37 @@ async def score_trace(
         spans=spans,
     )
     scores: dict = {}
+    reasoning: dict[str, str] = {}
+    costs: list[float] = []
+    unpriced = False
     for spec in graders:
         name = spec.get("name", "")
-        result, error = await run_grader(
-            name, trace.get("output"), context, spec.get("config") or {}
-        )
-        scores[name] = (
-            {"error": error}
-            if error is not None
-            else {"score": result.score, "detail": result.detail}
-        )
+        with collect_judge_usage() as calls:
+            result, error = await run_grader(
+                name, trace.get("output"), context, spec.get("config") or {}
+            )
+        spent = judge_cost(calls, result)
+        if error is not None:
+            scores[name] = {"error": error}
+        else:
+            scores[name] = {"score": result.score, "detail": result.detail}
+            if result.reasoning:
+                reasoning[name] = result.reasoning
+        # A plugin judge records no calls, but names the model it used on its result.
+        used_a_model = bool(calls) or getattr(result, "model", None) is not None
+        if has_unknown_usage(calls) or (spent is None and used_a_model):
+            unpriced = True
+        elif spent is not None:
+            costs.append(spent)
+            scores[name]["cost_usd"] = round(spent, 8)
     return {
         "id": uuid.uuid4(),
         "monitor_id": monitor["id"],
         "trace_id": trace["id"],
         "scores": scores or None,
+        "judge_reasoning": reasoning or None,
+        # None means unknown. A partial sum would understate the spend.
+        "cost_usd": None if unpriced or not costs else sum(costs),
         "created_at": _now(),
     }
 
