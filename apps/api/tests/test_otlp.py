@@ -157,3 +157,34 @@ async def test_openinference_model_and_token_counts_are_mapped(client, tenant):
     assert span["type"] == "llm"
     assert (span["tokens_in"], span["tokens_out"]) == (12, 7)
     assert span["attributes"]["model"] == "gpt-4o-mini"
+
+
+@pytest.mark.parametrize(
+    ("key", "kind", "span_type"),
+    [
+        ("openinference.span.kind", "LLM", "llm"),
+        ("openinference.span.kind", "RETRIEVER", "retrieval"),
+        ("openinference.span.kind", "AGENT", "chain"),
+        ("openinference.span.kind", "GUARDRAIL", "custom"),
+        ("traceloop.span.kind", "workflow", "chain"),
+        ("traceloop.span.kind", "tool", "tool"),
+    ],
+)
+async def test_framework_span_kinds_are_mapped(client, tenant, key, kind, span_type):
+    span = await export_one(client, tenant, [attr(key, stringValue=kind)])
+
+    assert span["type"] == span_type
+
+
+async def test_openllmetry_entity_input_and_output_are_mapped(client, tenant):
+    span = await export_one(
+        client,
+        tenant,
+        [
+            attr("traceloop.entity.input", stringValue='{"question": "q"}'),
+            attr("traceloop.entity.output", stringValue="answer"),
+        ],
+    )
+
+    assert span["input"] == {"question": "q"}
+    assert span["output"] == "answer"

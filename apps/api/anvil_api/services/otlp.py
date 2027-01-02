@@ -9,8 +9,18 @@ from typing import Any
 from google.protobuf.json_format import MessageToDict
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
-INPUT_KEYS = ("gen_ai.input.messages", "gen_ai.prompt", "input.value")
-OUTPUT_KEYS = ("gen_ai.output.messages", "gen_ai.completion", "output.value")
+INPUT_KEYS = (
+    "gen_ai.input.messages",
+    "gen_ai.prompt",
+    "input.value",
+    "traceloop.entity.input",
+)
+OUTPUT_KEYS = (
+    "gen_ai.output.messages",
+    "gen_ai.completion",
+    "output.value",
+    "traceloop.entity.output",
+)
 MODEL_KEYS = (
     "gen_ai.response.model",
     "gen_ai.request.model",
@@ -34,7 +44,21 @@ SPAN_TYPES = {
     "embeddings": "embedding",
     "execute_tool": "tool",
     "invoke_agent": "chain",
+    # openinference.span.kind
+    "LLM": "llm",
+    "EMBEDDING": "embedding",
+    "RETRIEVER": "retrieval",
+    "RERANKER": "retrieval",
+    "TOOL": "tool",
+    "CHAIN": "chain",
+    "AGENT": "chain",
+    # traceloop.span.kind (OpenLLMetry)
+    "workflow": "chain",
+    "task": "chain",
+    "agent": "chain",
+    "tool": "tool",
 }
+KIND_KEYS = ("gen_ai.operation.name", "openinference.span.kind", "traceloop.span.kind")
 
 
 class OtlpError(ValueError):
@@ -117,7 +141,7 @@ def _span(raw: dict, resource: dict) -> tuple[str, dict, str | None]:
     attributes = _attributes(raw.get("attributes", []))
     model = _pop_first(attributes, MODEL_KEYS)
     model = str(model)[:256] if model else None
-    operation = attributes.get("gen_ai.operation.name")
+    kind = next((attributes[key] for key in KIND_KEYS if key in attributes), None)
     status = raw.get("status") or {}
     failed = status.get("code") in (2, "STATUS_CODE_ERROR")
 
@@ -125,7 +149,7 @@ def _span(raw: dict, resource: dict) -> tuple[str, dict, str | None]:
         "id": span_uuid(raw.get("spanId")),
         "parent_span_id": span_uuid(raw["parentSpanId"]) if raw.get("parentSpanId") else None,
         "name": str(raw.get("name") or "span")[:512],
-        "type": SPAN_TYPES.get(str(operation), "llm" if model else "custom"),
+        "type": SPAN_TYPES.get(str(kind), "llm" if model else "custom"),
         "status": "error" if failed else "ok",
         "error": str(status.get("message") or "error") if failed else None,
         "input": _decode(_pop_first(attributes, INPUT_KEYS)),
