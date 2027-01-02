@@ -22,6 +22,8 @@ from ..models import Feedback, Span, Trace, User
 from ..redis_client import get_redis
 from ..schemas.traces import (
     MAX_TRACE_DELETE,
+    CohortMetrics,
+    CohortOverview,
     FeedbackCounts,
     MetricsOverview,
     SessionListPage,
@@ -44,6 +46,7 @@ router = APIRouter(prefix="/v1", tags=["traces"])
 METADATA_PREFIX = "metadata."
 # `traces.latency_ms` is an int4; a larger bound would fail in the driver as a 500.
 MAX_LATENCY_MS = 2**31 - 1
+COHORT_COLUMNS = {"model": Trace.model, "user_ref": Trace.user_ref, "name": Trace.name}
 
 
 def _encode_cursor(started_at: datetime, trace_id: uuid.UUID) -> str:
@@ -836,4 +839,55 @@ async def metrics_overview(
             )
             for r in bucket_rows
         ],
+    )
+
+
+@router.get("/projects/{project_id}/overview/cohorts", response_model=CohortOverview)
+async def cohort_overview(
+    project_id: uuid.UUID,
+    group_by: Literal["model", "user_ref", "name"],
+    days: int = Query(30, ge=1, le=365),
+    limit: int = Query(50, ge=1, le=500),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Traffic, errors, latency and cost per cohort, busiest cohorts first."""
+    project = await owned_project(project_id, user, session)
+    column = COHORT_COLUMNS[group_by]
+    trace_count = func.count()
+
+    rows = (
+        await session.execute(
+            select(
+                column.label("cohort"),
+                trace_count.label("total"),
+                func.count().filter(Trace.status == "error").label("errors"),
+                func.percentile_cont(0.95).within_group(Trace.latency_ms.asc()).label("p95"),
+                func.coalesce(func.sum(Trace.total_cost_usd), 0).label("cost"),
+            )
+            .where(
+                Trace.project_id == project.id,
+                Trace.started_at >= datetime.now(UTC) - timedelta(days=days),
+            )
+            .group_by(column)
+            # The name breaks ties, so the same cohorts survive the limit each time.
+            .order_by(trace_count.desc(), column.asc())
+            .limit(limit + 1)
+        )
+    ).all()
+
+    return CohortOverview(
+        group_by=group_by,
+        days=days,
+        cohorts=[
+            CohortMetrics(
+                cohort=r.cohort,
+                trace_count=r.total,
+                error_rate=r.errors / r.total,
+                p95_latency_ms=float(r.p95) if r.p95 is not None else None,
+                total_cost_usd=float(r.cost),
+            )
+            for r in rows[:limit]
+        ],
+        truncated=len(rows) > limit,
     )
