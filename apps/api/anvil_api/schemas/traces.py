@@ -162,3 +162,18 @@ class MetricsOverview(BaseModel):
     total_feedback_positive: int = 0
     interval: str
     buckets: list[TimeBucket]
+
+
+class CohortMetrics(BaseModel):
+    cohort: str | None  # None groups the traces that have no value for the field
+    trace_count: int
+    error_rate: float
+    p95_latency_ms: float | None
+    total_cost_usd: float
+
+
+class CohortOverview(BaseModel):
+    group_by: str
+    days: int
+    cohorts: list[CohortMetrics]
+    truncated: bool  # more cohorts matched than `limit` allowed
