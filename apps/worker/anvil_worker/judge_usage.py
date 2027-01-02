@@ -14,8 +14,9 @@ from .registry import resolve_price
 
 class JudgeCall(NamedTuple):
     model: str | None
-    tokens_in: int
-    tokens_out: int
+    # None when the reply carried no usage metadata.
+    tokens_in: int | None
+    tokens_out: int | None
 
 
 _calls: ContextVar[list[JudgeCall] | None] = ContextVar("judge_calls", default=None)
@@ -33,14 +34,17 @@ def collect_judge_usage() -> Iterator[list[JudgeCall]]:
 
 
 def record_judge_call(model: str | None, reply: Any) -> None:
-    """Record the usage on an `include_raw` reply. Other replies carry none."""
+    """Record one answered call, with its usage if an `include_raw` reply has any."""
     calls = _calls.get()
-    if calls is None or not isinstance(reply, dict):
+    if calls is None:
         return
-    usage = getattr(reply.get("raw"), "usage_metadata", None) or {}
-    tokens_in, tokens_out = usage.get("input_tokens"), usage.get("output_tokens")
-    if tokens_in is not None and tokens_out is not None:
-        calls.append(JudgeCall(model, tokens_in, tokens_out))
+    raw = reply.get("raw") if isinstance(reply, dict) else None
+    usage = getattr(raw, "usage_metadata", None) or {}
+    calls.append(JudgeCall(model, usage.get("input_tokens"), usage.get("output_tokens")))
+
+
+def has_unknown_usage(calls: list[JudgeCall]) -> bool:
+    return any(c.tokens_in is None or c.tokens_out is None for c in calls)
 
 
 def judge_cost(calls: list[JudgeCall], result: Any = None) -> float | None:
@@ -54,6 +58,8 @@ def judge_cost(calls: list[JudgeCall], result: Any = None) -> float | None:
     if not calls and tokens_in is not None and tokens_out is not None:
         calls = [JudgeCall(result.model, tokens_in, tokens_out)]
 
+    # Calls without usage add nothing here. Use `has_unknown_usage` to spot them.
+    calls = [c for c in calls if c.tokens_in is not None and c.tokens_out is not None]
     total = 0.0
     for call in calls:
         price = resolve_price(call.model)

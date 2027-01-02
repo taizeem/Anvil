@@ -41,3 +41,32 @@ def test_a_failed_judge_call_still_costs():
 @pytest.mark.parametrize("parsed", [{"score": 1.0, "reasoning": "ok"}, None])
 def test_unpriced_model_is_unknown_not_zero(parsed):
     assert score(parsed, model="no-such-model")["cost_usd"] is None
+
+
+class NoUsage:
+    def __init__(self, parsed):
+        self.parsed = parsed
+
+    async def ainvoke(self, _prompt):
+        return {"raw": SimpleNamespace(usage_metadata=None), "parsed": self.parsed}
+
+
+@pytest.mark.parametrize("parsed", [{"score": 1.0, "reasoning": "ok"}, None])
+def test_a_reply_without_usage_makes_the_sample_cost_unknown(parsed):
+    # The first grader is priced, so a partial sum would be the tempting mistake.
+    priced = Judge({"score": 1.0, "reasoning": "ok"})
+    models = {"claude-sonnet-5": priced, "claude-haiku-4-5": NoUsage(parsed)}
+    monitor = {
+        "id": uuid.uuid4(),
+        "grader_config": {
+            "graders": [
+                {"name": "tone", "config": {"model": "claude-sonnet-5"}},
+                {"name": "custom", "config": {"model": "claude-haiku-4-5", "rubric": "polite"}},
+            ]
+        },
+    }
+    trace = {"id": uuid.uuid4(), "input": "q", "output": "a"}
+
+    row = asyncio.run(score_trace(monitor, trace, models.__getitem__))
+
+    assert row["cost_usd"] is None

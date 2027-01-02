@@ -19,7 +19,7 @@ from sqlalchemy import and_, func, select, update
 
 from .db import transaction
 from .graders import GradeContext, run_grader
-from .judge_usage import collect_judge_usage, judge_cost
+from .judge_usage import collect_judge_usage, has_unknown_usage, judge_cost
 from .metrics import MONITOR_SAMPLES
 from .tables import (
     ANCHOR_KEY,
@@ -165,11 +165,13 @@ async def score_trace(
             scores[name] = {"score": result.score, "detail": result.detail}
             if result.reasoning:
                 reasoning[name] = result.reasoning
-        if spent is not None:
+        # A plugin judge records no calls, but names the model it used on its result.
+        used_a_model = bool(calls) or getattr(result, "model", None) is not None
+        if has_unknown_usage(calls) or (spent is None and used_a_model):
+            unpriced = True
+        elif spent is not None:
             costs.append(spent)
             scores[name]["cost_usd"] = round(spent, 8)
-        elif calls or (result is not None and result.tokens_in is not None):
-            unpriced = True
     return {
         "id": uuid.uuid4(),
         "monitor_id": monitor["id"],
