@@ -55,6 +55,7 @@ Then `XACK` + `XDEL`. On crash, pending entries are reclaimed via `XAUTOCLAIM` (
 - `GET /v1/traces/{id}` — trace + full span tree. Also accepts an API key (ADR-0026).
 - `POST /v1/projects/{id}/traces/delete` — deletes up to 500 traces, by `trace_ids` or by `user_ref` (exactly one). Returns `{"deleted": n, "has_more": bool}`; repeat a `user_ref` request while `has_more` is true. Session only, and dataset items keep their copy ([ADR-0025](adr/0025-traces-can-be-deleted-by-id-or-user.md)).
 - `GET /v1/projects/{id}/metrics/overview` — counts, error rate, p50/p95 latency, cost/token totals bucketed hour/day (`date_trunc` aggregates; covering index if slow; ClickHouse is the decided scale path — architecture.md §8).
+- `GET /v1/projects/{id}/overview/cohorts?group_by=model|user_ref|name&days=30` — trace count, error rate, p95 latency and cost per cohort, busiest first. At most `limit` cohorts (default 50); `truncated` says when some were left out. Session only.
 
 ## 6. Tests & acceptance
 
