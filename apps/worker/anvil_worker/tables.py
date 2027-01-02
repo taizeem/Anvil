@@ -4,6 +4,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    ColumnElement,
     Date,
     DateTime,
     Integer,
@@ -61,6 +62,8 @@ dataset_items = Table(
     Column("expected_output", JSONB),
     Column("metadata", JSONB),
     Column("source_trace_id", Uuid),
+    Column("human_verdict", String(8)),
+    Column("human_score", Numeric(6, 5)),
 )
 
 dataset_snapshots = Table(
@@ -218,6 +221,16 @@ monitor_scores = Table(
     Column("cost_usd", Numeric(12, 6)),
     Column("created_at", DateTime(timezone=True)),
 )
+
+# An anchor row (issue #286) has this one key in `scores`, with the grades inside. Code that
+# doesn't know it finds no score there. The `$` keeps it apart from grader names.
+ANCHOR_KEY = "$anchor"
+
+
+def is_anchor_score() -> ColumnElement[bool]:
+    """Rows of `monitor_scores` that re-score an anchor item, not live traffic."""
+    return func.coalesce(monitor_scores.c.scores.has_key(ANCHOR_KEY), False)
+
 
 alert_rules = Table(
     "alert_rules",

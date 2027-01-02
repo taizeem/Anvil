@@ -10,7 +10,7 @@ pytestmark = requires_services
 
 async def test_existing_scores_are_unknown_not_zero(migration_db):  # noqa: F811
     conn = migration_db
-    alembic("upgrade", "0011")
+    alembic("upgrade", "0012")
 
     org_id, project_id, monitor_id, trace_id = (uuid.uuid4() for _ in range(4))
     await conn.execute("INSERT INTO organizations (id, name) VALUES ($1, 'Acme')", org_id)
@@ -36,10 +36,10 @@ async def test_existing_scores_are_unknown_not_zero(migration_db):  # noqa: F811
         trace_id,
     )
 
-    alembic("upgrade", "0012")
+    alembic("upgrade", "0013")
     row = await conn.fetchrow("SELECT judge_reasoning, cost_usd FROM monitor_scores")
     assert dict(row) == {"judge_reasoning": None, "cost_usd": None}
 
-    alembic("downgrade", "0011")
+    alembic("downgrade", "0012")
     columns = await conn.fetchrow("SELECT * FROM monitor_scores")
     assert "cost_usd" not in dict(columns)
