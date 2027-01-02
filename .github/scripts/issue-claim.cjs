@@ -1,4 +1,4 @@
-const MAX_OPEN_CLAIMS = 2;
+const MAX_OPEN_CLAIMS = 4;
 const STALE_DAYS = 5;
 const DISCORD_URL = "https://discord.gg/H3UG2Uv9C";
 
