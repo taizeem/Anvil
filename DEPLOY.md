@@ -10,7 +10,7 @@ part when running judged evals; Postgres is the disk-hungry part
 (≈80 MB per 50k traces with spans, so budget from your ingest volume and
 `RETENTION_DAYS`).
 
-For ongoing backups, upgrades, scaling, and incident runbooks, see [OPERATIONS.md](OPERATIONS.md).
+For ongoing backups, upgrades, scaling, and incident runbooks, see [OPERATIONS.md](OPERATIONS.md). For a pre-launch production checklist and worker sizing guide, see [docs/production-checklist.md](docs/production-checklist.md).
 
 ---
 
