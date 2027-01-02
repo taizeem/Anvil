@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Caller, current_caller
@@ -309,7 +309,19 @@ async def monitor_score_series(
         .where(*filters)
         .order_by(MonitorScore.created_at)
     )
-    return _build_score_series(rows, bucket)
+    series = _build_score_series(rows, bucket)
+    total, samples, costed = (
+        await session.execute(
+            select(
+                func.sum(MonitorScore.cost_usd),
+                func.count(),
+                func.count(MonitorScore.cost_usd),
+            ).where(*filters)
+        )
+    ).one()
+    series.total_cost_usd = None if total is None else float(total)
+    series.uncosted_samples = samples - costed
+    return series
 
 
 @router.post("/monitors/{monitor_id}/calibrate-threshold", response_model=ThresholdCalibrationOut)

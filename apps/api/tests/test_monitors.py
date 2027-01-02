@@ -1027,3 +1027,35 @@ async def test_calibration_is_tenant_isolated(tenant_factory):
 
     assert (await calibrate(other, monitor["id"])).status_code == 404
     assert (await calibrate(owner, uuid.uuid4())).status_code == 404
+
+
+# ---- judge reasoning and cost -----------------------------------------------
+
+
+async def test_samples_and_series_report_judge_reasoning_and_cost(tenant):
+    monitor = await make_monitor(tenant)
+    url = f"/v1/monitors/{monitor['id']}"
+    await insert_score(monitor["id"], await insert_trace(tenant.project_id), {"j": {"score": 1.0}})
+
+    series = (await tenant.client.get(f"{url}/scores")).json()
+    assert series["total_cost_usd"] is None
+    assert series["uncosted_samples"] == 1
+
+    await insert_score(monitor["id"], await insert_trace(tenant.project_id), {"j": {"score": 0.0}})
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE monitor_scores SET cost_usd = 0.0025, "
+                """judge_reasoning = '{"j": "rude"}' """
+                "WHERE scores->'j'->>'score' = '0.0' AND monitor_id = :monitor_id"
+            ),
+            {"monitor_id": uuid.UUID(monitor["id"])},
+        )
+
+    series = (await tenant.client.get(f"{url}/scores")).json()
+    assert series["total_cost_usd"] == 0.0025
+    assert series["uncosted_samples"] == 1
+
+    samples = (await tenant.client.get(f"{url}/samples")).json()
+    assert sorted((s["cost_usd"] for s in samples), key=str) == [0.0025, None]
+    assert {"j": "rude"} in [s["judge_reasoning"] for s in samples]

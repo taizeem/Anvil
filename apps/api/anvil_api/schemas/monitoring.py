@@ -81,6 +81,8 @@ class MonitorScoreOut(BaseModel):
     monitor_id: uuid.UUID
     trace_id: uuid.UUID
     scores: dict | None
+    judge_reasoning: dict[str, str] | None
+    cost_usd: float | None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -105,6 +107,9 @@ class ScoreBucket(BaseModel):
 class MonitorScoreSeries(BaseModel):
     buckets: list[ScoreBucket]
     graders: list[str]
+    # Judge spend in the window. None when no sample in it has a known cost.
+    total_cost_usd: float | None = None
+    uncosted_samples: int = 0
 
 
 class ThresholdCalibrationRequest(BaseModel):
